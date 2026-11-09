@@ -55,7 +55,7 @@ class EmDashTest(Base):
         self.assertEqual(self.rules("앞 — 뒤"), ["em-dash"])
 
     def test_표_칸에_홀로_있는_줄표는_값이므로_통과한다(self) -> None:
-        self.assertEqual(self.rules("| 홈페이지 | — |\n|---|---|\n| 값 | — |"), [])
+        self.assertEqual(self.rules("| 홈페이지 | — |\n| --- | --- |\n| 값 | — |"), [])
 
     def test_같은_표_줄에_섞여_있으면_진짜_줄표만_센다(self) -> None:
         self.assertEqual(self.rules("| — | 앞 — 뒤 |"), ["em-dash"])
@@ -113,7 +113,7 @@ class ParagraphTest(Base):
         self.assertEqual(self.rules(문단), [])
 
     def test_코드_블록이_앞뒤_문단을_가른다(self) -> None:
-        self.assertEqual(self.rules("설명입니다\n```\ncode\n```\n다음 설명입니다"), [])
+        self.assertEqual(self.rules("설명입니다\n```text\ncode\n```\n다음 설명입니다"), [])
 
 
 class SoftBreakTest(Base):
@@ -168,13 +168,13 @@ class EnumerationTest(Base):
 # MARK: - 검사에서 빼는 자리
 class SkipTest(Base):
     def test_코드_블록_안은_검사하지_않는다(self) -> None:
-        self.assertEqual(self.rules("```\n앞 — 뒤\n```"), [])
+        self.assertEqual(self.rules("```text\n앞 — 뒤\n```"), [])
 
     def test_물결_울타리_블록도_검사하지_않는다(self) -> None:
-        self.assertEqual(self.rules("~~~\n앞 — 뒤\n~~~"), [])
+        self.assertEqual(self.rules("~~~text\n앞 — 뒤\n~~~"), [])
 
     def test_백틱_네_개_블록이_끝난_뒤를_검사한다(self) -> None:
-        self.assertEqual(self.rules("````\n```\n안쪽\n```\n````\n\n앞 — 뒤"), ["em-dash"])
+        self.assertEqual(self.rules("````markdown\n```\n안쪽\n```\n````\n\n앞 — 뒤"), ["em-dash"])
 
     def test_닫은_frontmatter_는_검사하지_않는다(self) -> None:
         self.assertEqual(self.rules("---\ntitle: 앞 — 뒤\n---\n\n본문입니다"), [])
@@ -270,6 +270,72 @@ class FixBreaksTest(Base):
 
     def test_없는_파일은_종료_코드_2를_낸다(self) -> None:
         self.assertEqual(self.run_main(["--fix-breaks", str(self.dir / "없다.md")])[0], 2)
+
+
+# MARK: - markdownlint 와 겹치는 형태
+class EmphasisHeadingTest(Base):
+    def test_굵은_글씨_한_줄_문단을_검출한다(self) -> None:
+        self.assertEqual(self.rules("## 지원 범위\n\n**앱**\n\n본문입니다"), ["emphasis-heading"])
+
+    def test_뒤에_설명이_이어지면_통과한다(self) -> None:
+        self.assertEqual(self.rules("**안내 문구**: 로그인 수단을 고릅니다"), [])
+
+    def test_문단_안의_첫_줄이면_통과한다(self) -> None:
+        self.assertEqual(self.rules("**규칙을 먼저 씁니다**  \n이유는 다음 줄에 씁니다"), [])
+
+    def test_문장부호로_끝나면_통과한다(self) -> None:
+        self.assertEqual(self.rules("**입력 칸:**"), [])
+
+    def test_인라인_코드가_섞이면_통과한다(self) -> None:
+        self.assertEqual(self.rules("**`fluent-korean`이 맡는 부분이라 그대로 남습니다**"), [])
+
+    def test_목록_항목은_검사하지_않는다(self) -> None:
+        self.assertEqual(self.rules("- **앱**"), [])
+
+
+class TablePipeSpacingTest(Base):
+    def test_붙여_쓴_구분선을_검출한다(self) -> None:
+        self.assertEqual(self.rules("| 기기 | 값 |\n|---|---|\n| iOS | 15.6 |"), ["table-pipe-spacing"])
+
+    def test_정렬_표시가_있는_구분선도_검출한다(self) -> None:
+        self.assertEqual(self.rules("| 기기 | 값 |\n|:---|---:|"), ["table-pipe-spacing"])
+
+    def test_공백을_둔_표는_통과한다(self) -> None:
+        self.assertEqual(self.rules("| 기기 | 값 |\n| --- | :---: |\n| iOS | 15.6 |"), [])
+
+    def test_인라인_코드_안의_세로줄은_칸_경계로_보지_않는다(self) -> None:
+        self.assertEqual(self.rules("| 명령 | 뜻 |\n| --- | --- |\n| `a|b` | 파이프 |"), [])
+
+
+class CodeFenceLanguageTest(Base):
+    def test_언어_없는_코드_블록을_검출한다(self) -> None:
+        self.assertEqual(self.rules("```\ncode\n```"), ["code-fence-language"])
+
+    def test_언어를_적으면_통과한다(self) -> None:
+        self.assertEqual(self.rules("```bash\nls\n```"), [])
+
+
+class FixFormatTest(Base):
+    def test_굵은_글씨_줄을_앞_제목보다_한_단계_아래_제목으로_바꾼다(self) -> None:
+        path = self.write("## 3. 지원 범위\n\n**앱**\n\n본문입니다\n")
+        self.run_main(["--fix-format", str(path)])
+        self.assertEqual(path.read_text(encoding="utf-8"), "## 3. 지원 범위\n\n### 앱\n\n본문입니다\n")
+
+    def test_표_줄의_칸_간격을_맞춘다(self) -> None:
+        path = self.write("| 기기 | 값 |\n|:---|---|\n| `a|b` | 값 |\n")
+        self.run_main(["--fix-format", str(path)])
+        self.assertEqual(path.read_text(encoding="utf-8"), "| 기기 | 값 |\n| :--- | --- |\n| `a|b` | 값 |\n")
+
+    def test_언어_없는_코드_블록에_text_를_붙인다(self) -> None:
+        path = self.write("```\ncode\n```\n")
+        self.run_main(["--fix-format", str(path)])
+        self.assertEqual(path.read_text(encoding="utf-8"), "```text\ncode\n```\n")
+
+    def test_fix_breaks_만_주면_다른_형태는_고치지_않는다(self) -> None:
+        원본 = "|---|---|\n"
+        path = self.write(원본)
+        self.run_main(["--fix-breaks", str(path)])
+        self.assertEqual(path.read_text(encoding="utf-8"), 원본)
 
 
 # MARK: - 훅

@@ -121,6 +121,8 @@ class Doc:
     lines: list[str] = field(default_factory=list)
     skip_lines: set[int] = field(default_factory=set)
     file_off: set[str] = field(default_factory=set)
+    # 언어를 적지 않고 연 코드 블록 울타리 줄
+    bare_fences: set[int] = field(default_factory=set)
 
     @classmethod
     def load(cls, path: Path) -> "Doc":
@@ -136,6 +138,7 @@ class Doc:
                     break
         # 연 울타리와 같은 문자가 같은 길이 이상일 때만 닫힌 것으로 본다
         fence = ""
+        bare: set[int] = set()
         for i, l in enumerate(raw, 1):
             fence_mark = _FENCE.match(l.lstrip())
             if fence:
@@ -146,6 +149,8 @@ class Doc:
             if fence_mark:
                 fence = fence_mark.group(1)
                 skip.add(i)
+                if not l.lstrip()[len(fence):].strip():
+                    bare.add(i)
                 continue
             m = _OFF_COMMENT.search(l)
             if not m:
@@ -156,7 +161,7 @@ class Doc:
                 file_off |= rules or {"*"}
             # 주석 줄 자체는 사람이 읽는 산문이 아니므로 어느 쪽이든 건너뛴다
             skip.add(i)
-        return cls(path=path, lines=raw, skip_lines=skip, file_off=file_off)
+        return cls(path=path, lines=raw, skip_lines=skip, file_off=file_off, bare_fences=bare)
 
     def is_enabled(self, rule: str) -> bool:
         return not ({"*", rule} & self.file_off)
@@ -438,6 +443,110 @@ def mechanical_parallel(doc: Doc) -> list[Finding]:
     return out
 
 
+# MARK: - markdownlint 와 겹치는 형태
+# 편집기의 markdownlint 확장이 기본 설정으로 띄우는 경고 가운데, 이 지침을 따르는 문서에서 자주 걸리는 것만 같은 기준으로 본다
+
+# markdownlint 가 굵은 글씨 줄을 제목으로 보지 않는 끝 문장부호
+_EMPHASIS_PUNCT = ".,;:!?。，；：！？"
+_EMPHASIS_LINE = re.compile(r"^(\*\*|__)(?!\s)(.+?)(?<!\s)\1$|^([*_])(?![\s*_])(.+?)(?<![\s*_])\3$")
+
+
+def _emphasis_text(line: str) -> str | None:
+    """줄 전체가 굵게나 기울임 하나로만 된 경우 그 글자를 돌려준다"""
+    m = _EMPHASIS_LINE.match(line.strip())
+    if not m:
+        return None
+    text = m.group(2) or m.group(4)
+    # 안쪽에서 강조가 닫혔다 다시 열리거나 인라인 코드·링크가 섞이면 markdownlint 도 제목으로 보지 않는다
+    if "**" in text or "__" in text or "`" in text or "[" in text:
+        return None
+    return text
+
+
+def emphasis_heading(doc: Doc) -> list[Finding]:
+    """굵은 글씨 한 줄을 소제목처럼 쓰지 않고 한 단계 아래 제목으로 쓴다"""
+    out = []
+    for block in _blocks(doc):
+        if len(block) != 1:
+            continue
+        i, _ = block[0]
+        text = _emphasis_text(doc.lines[i - 1])
+        if text is None or text.rstrip()[-1:] in _EMPHASIS_PUNCT:
+            continue
+        out.append(Finding(
+            "emphasis-heading", "warning", "굵은 글씨 한 줄을 소제목으로 썼습니다", i, text[:40],
+            "소제목이면 앞 제목보다 한 단계 아래 제목(`###`)으로 바꾸고, 강조할 문장이면 본문 문장과 이어 씁니다",
+        ))
+    return out
+
+
+def _split_row(line: str) -> list[str]:
+    """표 줄을 칸으로 나눈다, 인라인 코드 안과 백슬래시 뒤의 세로줄은 칸 경계로 보지 않는다"""
+    body = line.strip()
+    if body.startswith("|"):
+        body = body[1:]
+    if body.endswith("|") and not body.endswith("\\|"):
+        body = body[:-1]
+    cells, cur, tick, k = [], "", 0, 0
+    while k < len(body):
+        c = body[k]
+        if c == "\\" and k + 1 < len(body):
+            cur += body[k:k + 2]
+            k += 2
+            continue
+        if c == "`":
+            run = len(body[k:]) - len(body[k:].lstrip("`"))
+            tick = 0 if tick == run else (tick or run)
+            cur += "`" * run
+            k += run
+            continue
+        if c == "|" and not tick:
+            cells.append(cur)
+            cur = ""
+        else:
+            cur += c
+        k += 1
+    cells.append(cur)
+    return cells
+
+
+def _is_spaced_row(line: str) -> bool:
+    """칸마다 세로줄 안쪽에 공백이 있는지 확인한다"""
+    return all(c == "" or (c.startswith(" ") and c.endswith(" ")) for c in _split_row(line))
+
+
+def _compact_row(line: str) -> str:
+    """칸 앞뒤 공백을 한 칸으로 맞춘 표 줄을 돌려준다"""
+    indent = line[:len(line) - len(line.lstrip())]
+    return indent + "| " + " | ".join(c.strip() for c in _split_row(line)) + " |"
+
+
+def table_pipe_spacing(doc: Doc) -> list[Finding]:
+    """표의 모든 줄에서 세로줄 안쪽에 공백을 한 칸 둔다, 구분선도 `| --- |` 로 쓴다"""
+    out = []
+    for i, l in enumerate(doc.lines, 1):
+        if i in doc.skip_lines or not l.strip().startswith("|"):
+            continue
+        if _is_spaced_row(l):
+            continue
+        out.append(Finding(
+            "table-pipe-spacing", "warning", "표 칸의 세로줄 안쪽에 공백이 없습니다", i, l.strip()[:40],
+            "markdownlint 는 한 표 안에서 칸 간격이 섞이면 경고하므로, 구분선까지 `| --- | --- |` 처럼 세로줄 안쪽에 공백을 한 칸 둡니다",
+        ))
+    return out
+
+
+def code_fence_language(doc: Doc) -> list[Finding]:
+    """코드 블록을 열 때 언어를 적는다"""
+    return [
+        Finding(
+            "code-fence-language", "warning", "코드 블록에 언어가 없습니다", i, doc.lines[i - 1].strip(),
+            "울타리 뒤에 `bash`·`markdown` 처럼 언어를 적고, 정할 언어가 없는 출력 예시면 `text` 를 적습니다",
+        )
+        for i in sorted(doc.bare_fences)
+    ]
+
+
 CHECKS = {
     "em-dash": em_dash,
     "heading-not-noun": heading_form,
@@ -448,7 +557,67 @@ CHECKS = {
     "mechanical-parallel": mechanical_parallel,
     "table-cell-long": table_cell,
     "trailing-period": trailing_period,
+    "emphasis-heading": emphasis_heading,
+    "table-pipe-spacing": table_pipe_spacing,
+    "code-fence-language": code_fence_language,
 }
+
+# MARK: - 고치기
+# 형태만 바꾸면 되는 규칙만 고친다, 뜻을 읽어야 하는 규칙은 사람이 고친다
+
+def _fix_break(doc: Doc, n: int, body: str) -> str:
+    return body.rstrip() + "  "
+
+
+def _fix_emphasis(doc: Doc, n: int, body: str) -> str:
+    # 바로 앞 제목보다 한 단계 아래로 둔다, 앞 제목이 없으면 `##` 로 둔다
+    level = 1
+    for k in range(n - 1, 0, -1):
+        if k in doc.skip_lines:
+            continue
+        m = re.match(r"^(#{1,6})\s", doc.lines[k - 1])
+        if m:
+            level = len(m.group(1))
+            break
+    return "#" * min(level + 1, 6) + " " + (_emphasis_text(body) or body.strip()).strip()
+
+
+def _fix_fence(doc: Doc, n: int, body: str) -> str:
+    return body.rstrip() + "text"
+
+
+FIXERS = {
+    "soft-break": (soft_break, _fix_break),
+    "emphasis-heading": (emphasis_heading, _fix_emphasis),
+    "table-pipe-spacing": (table_pipe_spacing, lambda doc, n, body: _compact_row(body)),
+    "code-fence-language": (code_fence_language, _fix_fence),
+}
+
+
+def _apply_fixes(path: Path, rules: list[str]) -> int:
+    """규칙마다 검출한 줄을 고쳐 파일에 쓰고, 고친 줄 수를 돌려준다"""
+    doc = Doc.load(path)
+    # 줄 끝 표시를 그대로 둔다, 통째로 바꾸면 고치지 않은 줄까지 달라진다
+    with path.open(encoding="utf-8", newline="") as f:
+        lines = f.read().splitlines(keepends=True)
+    done: set[int] = set()
+    for rule in rules:
+        # 검사에서 끈 파일은 고치지도 않는다
+        if not doc.is_enabled(rule):
+            continue
+        find, fix = FIXERS[rule]
+        for n in sorted({f.line for f in find(doc)}):
+            body, last = lines[n - 1], ""
+            while body.endswith(("\n", "\r")):
+                last = body[-1] + last
+                body = body[:-1]
+            lines[n - 1] = fix(doc, n, body) + last
+            done.add(n)
+    if done:
+        with path.open("w", encoding="utf-8", newline="") as f:
+            f.write("".join(lines))
+    return len(done)
+
 
 _SEVERITY_ORDER = {"error": 0, "warning": 1, "suggestion": 2}
 
@@ -504,6 +673,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--list-rules", action="store_true", help="규칙 목록을 출력하고 끝낸다")
     p.add_argument("--fix-breaks", action="store_true",
                    help="soft-break 를 고친다, 줄 끝에 공백 두 칸을 붙인다")
+    p.add_argument("--fix-format", action="store_true",
+                   help="emphasis-heading·table-pipe-spacing·code-fence-language 를 고친다")
     a = p.parse_args(argv)
 
     if a.list_rules:
@@ -517,7 +688,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"모르는 규칙 이름입니다: {', '.join(sorted(unknown))}", file=sys.stderr)
         return 2
 
-    if a.fix_breaks:
+    fix_rules = (["soft-break"] if a.fix_breaks else []) + (list(FIXERS)[1:] if a.fix_format else [])
+    if fix_rules:
         if not a.paths:
             p.error("고칠 파일을 지정하십시오")
         fixed = 0
@@ -526,26 +698,10 @@ def main(argv: list[str] | None = None) -> int:
             if err:
                 print(f"{path}: {err}", file=sys.stderr)
                 return 2
-            doc = Doc.load(path)
-            # 검사에서 끈 파일은 고치지도 않는다
-            if "soft-break" in disabled or not doc.is_enabled("soft-break"):
-                continue
-            targets = {f.line for f in soft_break(doc)}
-            if not targets:
-                continue
-            # 줄 끝 표시를 그대로 둔다, 통째로 바꾸면 고치지 않은 줄까지 달라진다
-            with path.open(encoding="utf-8", newline="") as f:
-                lines = f.read().splitlines(keepends=True)
-            for n in targets:
-                body, last = lines[n - 1], ""
-                while body.endswith(("\n", "\r")):
-                    last = body[-1] + last
-                    body = body[:-1]
-                lines[n - 1] = body.rstrip() + "  " + last
-            with path.open("w", encoding="utf-8", newline="") as f:
-                f.write("".join(lines))
-            print(f"{path}: {len(targets)}줄")
-            fixed += len(targets)
+            n = _apply_fixes(path, [r for r in fix_rules if r not in disabled])
+            if n:
+                print(f"{path}: {n}줄")
+            fixed += n
         print(f"모두 {fixed}줄")
         return 0
 

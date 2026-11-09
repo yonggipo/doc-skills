@@ -64,7 +64,7 @@ ls "${CLAUDE_PLUGIN_ROOT}/prompts/write" "${CLAUDE_PLUGIN_ROOT}/prompts/review"
 스크립트가 검출한 것과 LLM이 판단한 것을 **나눠서** 보고합니다  
 두 결과를 섞으면 어느 쪽이 형태로 확인된 것인지 읽는 사람이 구분할 수 없습니다
 
-```
+```text
 스크립트가 검출한 것
   em-dash 3건 (12·40·58줄)
   heading-not-noun 2건 (7·26줄)

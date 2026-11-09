@@ -32,7 +32,7 @@ Claude Code에서 아래 두 명령을 입력합니다
 
 LLM 판단 항목까지 확인하려면 스킬을 직접 부릅니다
 
-```
+```text
 /doc-skills:doc-check 문서.md
 ```
 
@@ -54,6 +54,7 @@ python3 scripts/doccheck.py --list-rules
 - **`--fail-on`**: 종료 코드 1을 내는 심각도 기준을 정하며 기본값은 `error`입니다
 - **`--list-rules`**: 규칙 이름과 설명을 출력합니다
 - **`--fix-breaks`**: `soft-break`에 걸린 줄 끝에 공백 두 칸을 붙여 파일을 직접 고칩니다
+- **`--fix-format`**: `emphasis-heading`·`table-pipe-spacing`·`code-fence-language`에 걸린 줄을 파일에서 직접 고칩니다
 
 ### 검사 제외 주석
 
@@ -74,7 +75,7 @@ python3 scripts/doccheck.py --list-rules
 ## 동작 방식
 
 | 구성 요소 | 하는 일 | 실행 시점 |
-|---|---|---|
+| --- | --- | --- |
 | `SessionStart` 훅 | 글쓰기 지침을 세션에 넣음 | 세션 시작·이어하기·비우기·요약 |
 | `PostToolUse` 훅 | 고친 `.md` 문서 검사 | 문서를 쓰거나 고친 직후 |
 | `doc-check` 스킬 | 스크립트 검사와 LLM 판단 | 사용자가 부를 때 |
@@ -92,7 +93,7 @@ python3 scripts/doccheck.py --list-rules
 ### 스크립트 규칙 검사 항목
 
 | 규칙 | 검출 대상 | 심각도 |
-|---|---|---|
+| --- | --- | --- |
 | `em-dash` | 줄표 | error |
 | `heading-not-noun` | 의문형·서술형 제목 | warning |
 | `heading-bare-numeral` | 명사 없이 수사만 있는 제목 | warning |
@@ -102,6 +103,9 @@ python3 scripts/doccheck.py --list-rules
 | `line-multi-sentence` | 한 줄 안의 문장 둘 이상 | warning |
 | `soft-break` | 줄 끝 공백 두 칸 없는 줄바꿈 | warning |
 | `trailing-period` | 종결어미 뒤 마침표 | suggestion |
+| `emphasis-heading` | 소제목으로 쓴 굵은 글씨 한 줄 | warning |
+| `table-pipe-spacing` | 세로줄에 붙여 쓴 표 칸 | warning |
+| `code-fence-language` | 언어 없는 코드 블록 | warning |
 
 규칙마다 무엇이 어떻게 바뀌는지는 다음과 같습니다
 
@@ -114,6 +118,9 @@ python3 scripts/doccheck.py --list-rules
 - **`table-cell-long`**: 문장이 든 표 칸을 정의 목록(굵은 항목 + 설명)으로 바꿉니다
 - **`paragraph-cram`**: 다섯 줄이 넘는 문단을 주제가 바뀔 때 빈 줄을 넣어 나눕니다
 - **`soft-break`**: 문단 안에서 줄을 바꾼 줄의 끝에 공백 두 칸을 붙입니다
+- **`emphasis-heading`**: `**앱**` → `### 앱`
+- **`table-pipe-spacing`**: `|---|---|` → `| --- | --- |`
+- **`code-fence-language`**: 언어 없이 연 울타리 뒤에 `bash`·`text` 같은 언어를 적습니다
 
 코드 블록과 인라인 코드는 그대로 실행되거나 복사되는 부분이라 문체를 고치면 동작이 달라지므로, 스크립트가 검사하지 않습니다
 
@@ -130,6 +137,9 @@ python3 scripts/doccheck.py --list-rules
 「~한다」로 끝나는 문장은 「~한다 해도」처럼 종결형 뒤에 말이 이어지는 경우가 있어서, 마침표가 있을 때만 검출합니다
 
 `heading-bare-numeral`은 제목 끝에 홀로 선 수사만 검출하므로, 「다섯 가지 원칙」처럼 수사 뒤에 단위 명사가 오면 통과합니다
+
+`emphasis-heading`·`table-pipe-spacing`·`code-fence-language`는 VSCode의 markdownlint 확장이 기본 설정으로 띄우는 MD036·MD060·MD040 경고와 같은 줄을 검출합니다  
+`--fix-format`은 굵은 글씨 줄을 바로 앞 제목보다 한 단계 아래 제목으로 바꾸고, 표 줄은 칸 앞뒤 공백을 한 칸으로 맞추고, 언어를 정할 수 없는 코드 블록에는 `text`를 적습니다
 
 `heading-not-noun`은 「~나」·「~까」처럼 어미만으로 판별하기 어려운 제목을 「무엇」·「어디」·「언제」 같은 의문사가 함께 있을 때만 검출하며, 의문사 전체 목록은 `scripts/doccheck.py`에 있습니다
 
@@ -164,11 +174,11 @@ python3 scripts/doccheck.py --list-rules
 ## 파일 구성
 
 | 파일 | 담는 것 | 읽히는 시점 |
-|---|---|---|
+| --- | --- | --- |
 | `prompts/write/` | 글을 쓸 때 지킬 지침 | 세션 시작 때 자동으로 |
 | `prompts/review/` | 다 쓴 뒤에 보는 기준 | 스킬을 부를 때 |
 | `skills/doc-check/SKILL.md` | 검사 절차와 보고 형식 | 스킬을 부를 때 |
-| `scripts/doccheck.py` | 검사 규칙 아홉 개 | 훅과 스킬이 부를 때 |
+| `scripts/doccheck.py` | 검사 규칙 열두 개 | 훅과 스킬이 부를 때 |
 
 `write/`에는 문장을 쓰는 순간에 필요한 조항만 두어 세션마다 넣고, 문서의 성격이나 중복처럼 다 쓴 뒤에 보는 기준은 `review/`에 두어 스킬을 부를 때만 읽습니다  
 조항을 더하거나 고칠 때는 합쇼체로 쓰고, 조항마다 규칙이 필요한 이유와 [고치기 전 → 고친 뒤] 예시 하나를 붙입니다
