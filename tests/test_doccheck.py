@@ -102,6 +102,37 @@ class TableCellTest(Base):
         self.assertEqual(self.rules(f"| 항목 | `{'a' * 40}` |"), [])
 
 
+# MARK: - 줄 길이
+class LineLongTest(Base):
+    def test_상한을_넘긴_줄을_검출한다(self) -> None:
+        self.assertEqual(self.rules("가" * 81), ["line-long"])
+
+    def test_상한_이하의_줄은_통과한다(self) -> None:
+        self.assertEqual(self.rules("가" * 80), [])
+
+    def test_목록_표시와_굵게_표시는_글자_수에서_뺀다(self) -> None:
+        self.assertEqual(self.rules("- **" + "가" * 78 + "**"), [])
+        self.assertEqual(self.rules("- [ ] " + "가" * 80), [])
+
+    def test_인라인_코드는_글자_수에서_뺀다(self) -> None:
+        self.assertEqual(self.rules("가" * 70 + f" `{'a' * 40}`"), [])
+
+    def test_표_줄과_제목은_검사하지_않는다(self) -> None:
+        self.assertNotIn("line-long", self.rules("# " + "가" * 90))
+        self.assertEqual(self.rules("| 항목 |\n| --- |\n| 나 |"), [])
+
+    def test_코드_블록_안은_검사하지_않는다(self) -> None:
+        self.assertEqual(self.rules("```text\n" + "가" * 120 + "\n```"), [])
+
+    def test_상한을_넘겨_주면_통과한다(self) -> None:
+        self.assertEqual(self.rules("가" * 81, line_limit=100), [])
+
+    def test_명령줄에서_상한을_바꾼다(self) -> None:
+        path = self.write("가" * 81)
+        code, out, _ = self.run_main([str(path), "--max-line", "100", "--fail-on", "warning"])
+        self.assertEqual((code, out), (0, ""))
+
+
 # MARK: - 문단과 줄바꿈
 class ParagraphTest(Base):
     def test_네_줄을_넘는_문단을_검출한다(self) -> None:

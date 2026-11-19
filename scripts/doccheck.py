@@ -34,6 +34,11 @@ from pathlib import Path
 # 넘기면 표를 정의 목록으로 바꾸라는 뜻이지, 칸을 줄여 쓰라는 뜻이 아니다
 CELL_LIMIT = 30
 
+# 산문 한 줄이 이보다 길면 이유, 조건, 예외가 한 줄에 몰린 것으로 본다
+# 사람이 직접 쓴 규칙 문서 204줄은 98%가 80자 이하였고, LLM 이 쓴 문서 951줄은 17~21%가 80자를 넘었다
+# 넘기면 줄을 나누라는 뜻이지, 내용을 지우라는 뜻이 아니다
+LINE_LIMIT = 80
+
 # 명사 없이 쓰인 수사, 무엇이 둘인지 제목만 보고 알 수 없다
 #
 # 제목 끝에 홀로 선 수사만 본다, 뒤에 단위 명사가 오면 무엇을 세는지 드러난다 (`다섯 가지 원칙`)
@@ -336,6 +341,26 @@ def multi_sentence(doc: Doc) -> list[Finding]:
     return out
 
 
+def line_long(doc: Doc, limit: int = LINE_LIMIT) -> list[Finding]:
+    """산문 한 줄이 상한(기본 80자)을 넘으면 결론만 남기고 이유, 조건, 예외를 다음 줄로 나눈다"""
+    out = []
+    for i, l in doc.prose_lines():
+        stripped = l.strip()
+        # 표 칸 길이는 table-cell-long 이 보고, 제목 길이는 제목 규칙이 본다
+        if not stripped or stripped.startswith(("|", "#")):
+            continue
+        # 목록, 인용 표시와 굵게 표시는 화면에서 읽는 글자가 아니다
+        body = re.sub(r"^(>\s*)*([-*+]\s+|\d+[.)]\s+)?(\[[ xX]\]\s+)?", "", stripped)
+        body = body.replace("**", "")
+        if len(body) > limit:
+            out.append(Finding(
+                "line-long", "warning",
+                f"한 줄이 {len(body)}자입니다 (상한 {limit})", i, body[:40] + "…",
+                "내용은 지우지 않습니다, 결론을 이 줄에 남기고 이유, 조건, 예외를 다음 줄이나 하위 항목으로 나누거나 정보를 더하지 않는 말만 지웁니다",
+            ))
+    return out
+
+
 def _blocks(doc: Doc, kind: str = "prose") -> list[list[tuple[int, str]]]:
     """빈 줄로 나뉜 덩어리를 돌려준다
 
@@ -552,6 +577,7 @@ CHECKS = {
     "heading-not-noun": heading_form,
     "heading-bare-numeral": bare_numeral,
     "line-multi-sentence": multi_sentence,
+    "line-long": line_long,
     "soft-break": soft_break,
     "paragraph-cram": paragraph_cram,
     "mechanical-parallel": mechanical_parallel,
@@ -627,6 +653,7 @@ def check(
     path: Path,
     disabled: set[str] | None = None,
     limit: int = CELL_LIMIT,
+    line_limit: int = LINE_LIMIT,
 ) -> list[Finding]:
     """한 문서를 검사한다, 훅에서도 부르므로 인자에 기본값을 둔다"""
     disabled = disabled or set()
@@ -637,6 +664,8 @@ def check(
             continue
         if name == "table-cell-long":
             out += fn(doc, limit)
+        elif name == "line-long":
+            out += fn(doc, line_limit)
         else:
             out += fn(doc)
     out.sort(key=lambda f: (f.line, _SEVERITY_ORDER[f.severity], f.rule))
@@ -668,6 +697,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("paths", nargs="*", type=Path, help="검사할 .md·.markdown 파일")
     p.add_argument("--disable", default="", help="끌 규칙 이름, 쉼표로 구분")
     p.add_argument("--max-cell", type=int, default=CELL_LIMIT, help=f"표 칸 상한 (기본 {CELL_LIMIT})")
+    p.add_argument("--max-line", type=int, default=LINE_LIMIT, help=f"산문 한 줄 상한 (기본 {LINE_LIMIT})")
     p.add_argument("--format", default="text", choices=("text", "json"))
     p.add_argument("--fail-on", default="error", choices=("error", "warning", "suggestion", "never"))
     p.add_argument("--list-rules", action="store_true", help="규칙 목록을 출력하고 끝낸다")
@@ -714,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
         if err:
             print(f"{path}: {err}", file=sys.stderr)
             return 2
-        results.append((path, check(path, disabled, a.max_cell)))
+        results.append((path, check(path, disabled, a.max_cell, a.max_line)))
 
     if a.format == "json":
         print(json.dumps(
