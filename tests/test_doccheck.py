@@ -436,6 +436,103 @@ class NativeTermTest(Base):
     def test_문맥어가_인라인_코드에만_있어도_검출한다(self) -> None:
         self.assertEqual(self.matched("`hotfix/…` 를 따서 시험합니다"), ["따서"])
 
+    def test_빌드_배포_문맥의_손으로를_검출한다(self) -> None:
+        self.assertEqual(self.matched("### 지금 손으로 하는 빌드와 패키징"), ["손으로"])
+        self.assertEqual(self.matched("종이를 손으로 접습니다"), [])
+
+    def test_처음_준비와_배포_자리를_검출한다(self) -> None:
+        self.assertEqual(self.matched("## 처음 준비"), ["처음 준비"])
+        self.assertEqual(self.matched("### 플랫폼별 배포 자리(예정)"), ["배포 자리"])
+
+    def test_줄_끝이나_쉼표_앞의_묶음은_동사의_명사형이다(self) -> None:
+        self.assertEqual(self.matched("빌드가 `style.css` 한 파일로 묶음, 순서를 바꾸지 않음"), [])
+        self.assertEqual(self.matched("빌드가 한 파일로 묶음"), [])
+        self.assertEqual(self.matched("빌드 묶음 설정"), ["묶음"])
+
+
+# MARK: - 말투
+class ToneTest(Base):
+    def tone_rules(self, text: str, tone: str | None = None) -> list[str]:
+        return [f.matched for f in doccheck.check(self.write(text), tone=tone) if f.rule == "tone-ending"]
+
+    def test_설정이_없으면_검사하지_않는다(self) -> None:
+        self.assertEqual(self.tone_rules("브랜치를 옮긴다"), [])
+
+    def test_가장_가까운_설정_파일을_읽는다(self) -> None:
+        (self.dir / ".doccheck.json").write_text('{"tone": "noun"}', encoding="utf-8")
+        self.assertEqual(self.tone_rules("브랜치를 옮긴다"), ["옮긴다"])
+        sub = self.dir / "docs"
+        sub.mkdir()
+        (sub / ".doccheck.json").write_text('{"tone": "formal"}', encoding="utf-8")
+        path = sub / "doc.md"
+        path.write_text("브랜치를 옮긴다", encoding="utf-8")
+        self.assertEqual([f.message for f in doccheck.check(path) if f.rule == "tone-ending"],
+                         ["문서 말투(「~합니다」)와 다른 끝맺음입니다"])
+
+    def test_깨진_설정_파일은_없는_것으로_본다(self) -> None:
+        (self.dir / ".doccheck.json").write_text("{tone", encoding="utf-8")
+        self.assertEqual(self.tone_rules("브랜치를 옮긴다"), [])
+
+    def test_개조식에서_임만_붙인_끝을_검출한다(self) -> None:
+        self.assertEqual(self.tone_rules("그 둘이 생긴 뒤의 규칙임", "noun"), ["규칙임"])
+        self.assertEqual(self.tone_rules("`prod` 로 옮기는 일이 운영 배포의 승인임", "noun"), ["승인임"])
+        self.assertEqual(self.tone_rules("- 늦게 온 응답이면 `null` 임", "noun"), ["임"])
+
+    def test_개조식에서_서술형_끝을_검출한다(self) -> None:
+        self.assertEqual(self.tone_rules("브랜치를 옮긴다, 검사를 돌립니다", "noun"), ["옮긴다", "돌립니다"])
+        self.assertEqual(self.tone_rules("설정 파일이 있다", "noun"), ["있다"])
+
+    def test_개조식의_동작_끝과_명사_끝은_통과한다(self) -> None:
+        본문 = "\n".join([
+            "- fast-forward 로만 옮김, 순서를 바꾸지 않음",
+            "- 주석을 붙임, 이름을 줄임",
+            "- `prod` 로 옮기기 = 운영 배포 승인",
+            "- 빌드 변형별 패키지 이름: `dev`, `prod`",
+            "- 저장된 게임",
+        ])
+        self.assertEqual(self.tone_rules(본문, "noun"), [])
+
+    def test_한다체에서_다른_끝을_검출한다(self) -> None:
+        self.assertEqual(self.tone_rules("브랜치를 옮깁니다\n검사를 실행함\n규칙임", "plain"),
+                         ["옮깁니다", "실행함", "규칙임"])
+        self.assertEqual(self.tone_rules("브랜치를 옮긴다, 다음 절", "plain"), [])
+
+    def test_합쇼체에서_다른_끝을_검출한다(self) -> None:
+        self.assertEqual(self.tone_rules("브랜치를 옮긴다\n검사를 실행했음", "formal"), ["옮긴다", "실행했음"])
+        self.assertEqual(self.tone_rules("브랜치를 옮깁니다", "formal"), [])
+
+    def test_제목_표_인용은_검사하지_않는다(self) -> None:
+        self.assertEqual(self.tone_rules("## 문서 말투\n| 칸 | 옮긴다 |\n「옮긴다」", "noun"), [])
+
+    def test_명령줄에서_말투를_준다(self) -> None:
+        path = self.write("브랜치를 옮긴다")
+        code, out, _ = self.run_main([str(path), "--tone", "noun", "--fail-on", "warning"])
+        self.assertEqual(code, 1)
+        self.assertIn("tone-ending", out)
+
+
+# MARK: - 결정 기록 꼴
+class DecisionRecordTest(Base):
+    def found(self, text: str) -> list[int]:
+        return [f.line for f in doccheck.check(self.write(text)) if f.rule == "decision-record"]
+
+    def test_결정_기록_꼴_제목을_검출한다(self) -> None:
+        self.assertEqual(self.found("### 정한 것"), [1])
+        self.assertEqual(self.found("## 2. 결정한 사항"), [1])
+        self.assertEqual(self.found("## 결정 사항"), [1])
+
+    def test_대상_이름_제목은_통과한다(self) -> None:
+        self.assertEqual(self.found("### 배포 방식\n## 정하지 않은 값"), [])
+
+    def test_날짜와_정했다가_함께_있는_문장을_검출한다(self) -> None:
+        self.assertEqual(self.found("2026-12-08 에 아래 셋을 정했고, 근거는 노트에 있음"), [1])
+        self.assertEqual(self.found("2026년 12월 8일 회의에서 결정함"), [1])
+
+    def test_날짜나_결정_하나만_있으면_통과한다(self) -> None:
+        self.assertEqual(self.found("근거와 다른 선택지: `docs/notes/2026-12-08-tv.md` 4절"), [])
+        self.assertEqual(self.found("배포 방식은 팀이 정했다"), [])
+        self.assertEqual(self.found("2026-12-08 에 배포함"), [])
+
 
 # MARK: - 이 레포의 문서
 class RepoDocsTest(Base):

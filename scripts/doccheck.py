@@ -498,7 +498,13 @@ NATIVE_TERMS: list[tuple[str, str, str | None]] = [
     (r"껍데기", "래퍼", r"앱|웹뷰|웹 뷰|WebView"),
     (r"막대", "바(프로그레스 바, 시크 바)", r"재생|진행|탐색|스크롤"),
     (r"중계", "프록시", r"서버|경로|API|요청|쿠키"),
+    (r"손으로", "수동", r"빌드|패키징|배포|설치|서명|업로드|올리|올려|올린"),
+    (r"처음 ?준비", "초기 설정", None),
+    (r"배포 ?자리", "배포 대상", None),
 ]
+
+# 개조식 문서에서 줄 끝이나 쉼표 앞의 `~음`·`~함` 은 동사의 명사형이다 (`한 파일로 묶음`)
+_VERB_NOUN_FORM = re.compile(r"[음함]$")
 _NATIVE_TERMS = [
     (re.compile(_WORD_START + "(?:" + p + ")"), name, re.compile(c) if c else None)
     for p, name, c in NATIVE_TERMS
@@ -516,11 +522,152 @@ def native_term(doc: Doc) -> list[Finding]:
             if context and not context.search(raw):
                 continue
             for m in pattern.finditer(body):
+                rest = body[m.end():].strip()
+                if _VERB_NOUN_FORM.search(m.group()) and (not rest or rest.startswith(",")):
+                    continue
                 out.append(Finding(
                     "native-term", "warning",
                     f"「{m.group()}」 대신 개발에서 부르는 이름을 씁니다: {name}", i, m.group(),
                     "사전에 있는 순우리말이라도 그 분야에서 쓰지 않으면 읽는 사람이 되묻고, 코드와 다른 문서에서 그 이름으로 찾을 수도 없습니다",
                 ))
+    return out
+
+
+# MARK: - 말투
+# 저장소마다 문서 말투가 다르므로, 문서와 가장 가까운 상위 폴더의 `.doccheck.json` 에서 읽는다
+# `{"tone": "noun"}` 이면 개조식(명사, `~함`, `~음`), `plain` 이면 `~한다`, `formal` 이면 `~합니다`
+# 설정이 없으면 말투를 검사하지 않는다
+TONES = {"noun", "plain", "formal"}
+CONFIG_NAME = ".doccheck.json"
+
+
+def load_config(path: Path) -> dict:
+    """문서에서 가장 가까운 상위 폴더의 `.doccheck.json` 을 읽는다, 없거나 깨졌으면 빈 값"""
+    for folder in path.resolve().parents:
+        config = folder / CONFIG_NAME
+        if not config.is_file():
+            continue
+        try:
+            data = json.loads(config.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
+def _jong(ch: str) -> int:
+    """한글 음절의 받침 번호, 받침이 없거나 한글이 아니면 0"""
+    code = ord(ch) - 0xAC00
+    return code % 28 if 0 <= code < 11172 else 0
+
+
+# 받침 ㄴ(4)·ㄶ(6)·ㅄ(18)·ㅆ(20)·ㅌ(25)·ㅎ(27) 뒤의 `다` 는 종결어미다 (`한다`·`않다`·`없다`·`했다`·`같다`·`좋다`)
+_DA_JONG = {4, 6, 18, 20, 25, 27}
+# 받침 없이 `다` 앞에 오는 어간 가운데 문서에 자주 나오는 것
+_DA_OPEN = set("이니하되크쓰르")
+# `다` 로 끝나는 명사, 종결어미로 보지 않는다
+_DA_NOUN = re.compile(r"(바다|사이다|소다|판다)$")
+# 개조식 끝맺음, `~함`·`~됨`·`~임` 과 받침 ㅆ·ㅄ 뒤의 `음`(`했음`·`없음`)
+_NOUN_TONE_END = re.compile(r"(함|됨|임)$")
+# 서술문에 붙인 `임` 이 아닌 꼴
+# - `임` 으로 끝나는 명사 (`게임`·`프레임`)
+# - `~이다` 로 끝나는 동사의 명사형, 개조식의 동작 끝맺음이다 (`붙임`·`줄임`·`보임`)
+_IM_NOUN = re.compile(
+    r"(게|모|프레|타|움직|붙|줄|보|쓰|높|낮|놓|끓|먹|녹|죽|속|숙|기울|섞|쌓|꺾|덮|끼|묻|겹|띄|밝|좁|넓|깊|굳|옮|숨|먹|들|늘|절|졸|벌)임$"
+)
+
+
+def _sentence_ends(body: str):
+    """줄 끝과 쉼표 앞에서 끝나는 어절을 (어절, 줄 끝인지) 로 돌려준다"""
+    parts = [p.strip() for p in re.split(r"[,，]", body)]
+    for k, part in enumerate(parts):
+        part = part.rstrip(".!?)」\"'").strip()
+        if not part:
+            continue
+        yield part.split()[-1], k == len(parts) - 1, part
+
+
+def _ending_kind(word: str, part: str) -> str | None:
+    """어절이 어느 말투로 끝나는지 돌려준다, 판별할 수 없으면 None"""
+    if not re.search(r"[가-힣]$", word):
+        return None
+    if word.endswith("니다"):
+        return "formal"
+    if word.endswith(("해요", "어요", "아요", "에요", "예요", "지요")):
+        return "formal"
+    if word.endswith("다") and len(word) >= 2 and not _DA_NOUN.search(word):
+        prev = word[-2]
+        if _jong(prev) in _DA_JONG or prev in _DA_OPEN:
+            return "plain"
+    if word == "임" or (word.endswith("임") and not _IM_NOUN.search(word)):
+        return "im"
+    if _NOUN_TONE_END.search(word) or (word.endswith("음") and _jong(word[-2:-1] or "가") in {18, 20}):
+        return "noun"
+    return None
+
+
+def tone_ending(doc: Doc, tone: str | None = None) -> list[Finding]:
+    """저장소에 정한 말투(`.doccheck.json` 의 tone)와 다른 종결어미를 찾는다"""
+    tone = tone or load_config(doc.path).get("tone")
+    if tone not in TONES:
+        return []
+    names = {"noun": "개조식", "plain": "「~한다」", "formal": "「~합니다」"}
+    out = []
+    for i, l in doc.prose_lines():
+        stripped = l.strip()
+        # 제목은 heading-not-noun 이 보고, 표 칸은 짧은 구라 말투가 드러나지 않는다
+        if not stripped or stripped.startswith(("#", "|")):
+            continue
+        body = re.sub(r"^(>\s*)*([-*+]\s+|\d+[.)]\s+)?(\[[ xX]\]\s+)?", "", stripped)
+        body = _QUOTED.sub("", body.replace("**", "")).rstrip()
+        for word, at_end, part in _sentence_ends(body):
+            kind = _ending_kind(word, part)
+            if kind is None:
+                continue
+            if tone == "noun" and kind == "im":
+                why = "서술문 끝에 「임」만 붙이지 않고 명사구나 「이름: 값」 꼴로 다시 짭니다 (「`prod` 로 옮기는 일이 승인임」 → 「`prod` 로 옮기기 = 승인」)"
+            elif tone == "noun" and kind in {"plain", "formal"}:
+                why = "개조식 문서는 문장을 명사나 「~함」·「~음」으로 끝냅니다 (「옮긴다」 → 「옮김」)"
+            elif tone == "plain" and kind in {"formal", "noun", "im"}:
+                why = "이 저장소의 문서는 「~한다」로 끝냅니다 (「옮깁니다」·「옮김」 → 「옮긴다」)"
+            elif tone == "formal" and kind in {"plain", "noun", "im"}:
+                why = "이 저장소의 문서는 「~합니다」로 끝냅니다 (「옮긴다」·「옮김」 → 「옮깁니다」)"
+            else:
+                continue
+            out.append(Finding(
+                "tone-ending", "warning", f"문서 말투({names[tone]})와 다른 끝맺음입니다", i, word, why,
+            ))
+    return out
+
+
+# MARK: - 결정 기록 꼴
+# 팀 문서는 지금 따르는 규칙을 적는 자리다, 언제 무엇을 정했는지는 노트나 노션에 둔다
+_DECISION_HEADING = re.compile(
+    r"^(정한|결정한|결정된|합의한|정해진)\s*(것|사항|내용|점|규칙)|^결정\s*(사항|기록|내역|내용)$"
+)
+_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{4}년\s*\d{1,2}월(\s*\d{1,2}일)?|\d{4}\.\d{1,2}\.\d{1,2}")
+_DECIDED = re.compile(r"(정했|결정했|합의했|확정했|정함|결정함|합의함|확정함|결정됨|확정됨|정해졌)")
+
+
+def decision_record(doc: Doc) -> list[Finding]:
+    """「정한 것」 같은 제목과 날짜가 든 결정 문장을 찾는다"""
+    out = []
+    why = "팀 문서는 지금 따르는 규칙만 적고, 언제 무엇을 정했는지는 노트나 노션에 둡니다"
+    for i, body, head in _heading_lines(doc):
+        if _DECISION_HEADING.search(head.strip()):
+            out.append(Finding(
+                "decision-record", "warning", "제목이 결정 기록 꼴입니다", i, body,
+                why + ", 제목은 규칙이 다루는 대상으로 바꿉니다 (「정한 것」 → 「배포 방식」)",
+            ))
+    for i, l in doc.prose_lines():
+        if l.lstrip().startswith("#"):
+            continue
+        text = _QUOTED.sub("", l)
+        if _DATE.search(text) and _DECIDED.search(text):
+            out.append(Finding(
+                "decision-record", "warning", "날짜와 결정을 함께 적은 문장입니다", i, text.strip()[:40],
+                why + ", 규칙 문장에서 날짜와 「정했다」를 빼고 근거는 노트를 가리키는 줄로 남깁니다",
+            ))
     return out
 
 
@@ -638,6 +785,8 @@ CHECKS = {
     "paragraph-cram": paragraph_cram,
     "mechanical-parallel": mechanical_parallel,
     "native-term": native_term,
+    "tone-ending": tone_ending,
+    "decision-record": decision_record,
     "table-cell-long": table_cell,
     "trailing-period": trailing_period,
     "emphasis-heading": emphasis_heading,
@@ -711,6 +860,7 @@ def check(
     disabled: set[str] | None = None,
     limit: int = CELL_LIMIT,
     line_limit: int = LINE_LIMIT,
+    tone: str | None = None,
 ) -> list[Finding]:
     """한 문서를 검사한다, 훅에서도 부르므로 인자에 기본값을 둔다"""
     disabled = disabled or set()
@@ -723,6 +873,8 @@ def check(
             out += fn(doc, limit)
         elif name == "line-long":
             out += fn(doc, line_limit)
+        elif name == "tone-ending":
+            out += fn(doc, tone)
         else:
             out += fn(doc)
     out.sort(key=lambda f: (f.line, _SEVERITY_ORDER[f.severity], f.rule))
@@ -755,6 +907,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--disable", default="", help="끌 규칙 이름, 쉼표로 구분")
     p.add_argument("--max-cell", type=int, default=CELL_LIMIT, help=f"표 칸 상한 (기본 {CELL_LIMIT})")
     p.add_argument("--max-line", type=int, default=LINE_LIMIT, help=f"산문 한 줄 상한 (기본 {LINE_LIMIT})")
+    p.add_argument("--tone", choices=sorted(TONES),
+                   help=f"문서 말투, 주지 않으면 가장 가까운 {CONFIG_NAME} 의 tone 을 쓴다")
     p.add_argument("--format", default="text", choices=("text", "json"))
     p.add_argument("--fail-on", default="error", choices=("error", "warning", "suggestion", "never"))
     p.add_argument("--list-rules", action="store_true", help="규칙 목록을 출력하고 끝낸다")
@@ -801,7 +955,7 @@ def main(argv: list[str] | None = None) -> int:
         if err:
             print(f"{path}: {err}", file=sys.stderr)
             return 2
-        results.append((path, check(path, disabled, a.max_cell, a.max_line)))
+        results.append((path, check(path, disabled, a.max_cell, a.max_line, a.tone)))
 
     if a.format == "json":
         print(json.dumps(
