@@ -400,6 +400,43 @@ class HookTest(Base):
             self.assertIn(path.read_text(encoding="utf-8").strip().splitlines()[0], 지침)
 
 
+# MARK: - 분야 용어
+class NativeTermTest(Base):
+    def matched(self, text: str) -> list[str]:
+        return [f.matched for f in doccheck.check(self.write(text)) if f.rule == "native-term"]
+
+    def test_브랜치와_함께_쓴_따다를_검출한다(self) -> None:
+        self.assertEqual(self.matched("- **지금**: `stg` 는 `dev` 에서 브랜치를 땁니다"), ["땁니다"])
+        self.assertEqual(self.matched("`dev` 에서 `feature/…` 를 따고 합칩니다"), ["따고"])
+
+    def test_브랜치가_없는_따다는_통과한다(self) -> None:
+        self.assertEqual(self.matched("사과를 따고 따로 둡니다"), [])
+
+    def test_문맥_없이_검출하는_표현(self) -> None:
+        self.assertEqual(self.matched("빨리 감기로 합칩니다"), ["빨리 감기"])
+        self.assertEqual(self.matched("파일 이름 끝말로 층을 정합니다"), ["끝말", "층"])
+
+    def test_다른_낱말의_일부는_통과한다(self) -> None:
+        self.assertEqual(self.matched("계층 구조와 2층 건물, 끝말잇기"), [])
+
+    def test_빌드_문맥이_없는_묶음은_통과한다(self) -> None:
+        self.assertEqual(self.matched("두 묶음을 픽셀로 비교합니다"), [])
+        self.assertEqual(self.matched("빌드 묶음 설정"), ["묶음"])
+
+    def test_git_문맥의_끌어오기와_밀어_올리기(self) -> None:
+        self.assertEqual(self.matched("원격 브랜치를 끌어온 뒤 밀어 올립니다"), ["끌어온", "밀어 올립니다"])
+        self.assertEqual(self.matched("자료를 끌어옵니다"), [])
+
+    def test_인라인_코드와_인용_원문은_검사하지_않는다(self) -> None:
+        self.assertEqual(self.matched("`빨리 감기` 와 「포장」"), [])
+
+    def test_검사_제외_주석이_있으면_통과한다(self) -> None:
+        self.assertEqual(self.matched("꾸러미 <!-- doccheck: off -->"), [])
+
+    def test_문맥어가_인라인_코드에만_있어도_검출한다(self) -> None:
+        self.assertEqual(self.matched("`hotfix/…` 를 따서 시험합니다"), ["따서"])
+
+
 # MARK: - 이 레포의 문서
 class RepoDocsTest(Base):
     def test_레포_문서가_규칙을_지킨다(self) -> None:

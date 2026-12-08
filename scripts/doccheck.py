@@ -468,6 +468,62 @@ def mechanical_parallel(doc: Doc) -> list[Finding]:
     return out
 
 
+# MARK: - 분야 용어
+# 개발에서 부르는 이름이 있는데 순우리말로 바꿔 쓴 표현을 찾는다
+# prompts/write/10-vocabulary.md 5번 조항(그 분야에서 부르는 이름을 쓴다)을 낱말 사전으로 검사하는 부분이다
+#
+# 항목은 (찾을 표현, 권하는 이름, 문맥) 이다
+# 문맥이 있으면 같은 줄 원문(인라인 코드 포함)에 그 말이 있을 때만 검출한다
+# `따다` 는 브랜치와 함께 나올 때만 git 용어이고, `묶음` 은 빌드와 함께 나올 때만 번들이다
+# 낱말 앞뒤에 다른 한글이 붙으면 다른 낱말이므로 검출하지 않는다 (`따로`·`계층`·`부품목록`)
+_WORD_START = r"(?<![가-힣0-9])"
+_GIT_CONTEXT = r"브랜치|커밋|원격|저장소|git|origin|feature/|fix/|hotfix/|refactor/|\b(dev|main|develop|release|stg|prod)\b"
+NATIVE_TERMS: list[tuple[str, str, str | None]] = [
+    (r"따(?:고|서|면|며|야|는|자|기|요)(?![가-힣])|땁니다|딴다|딴(?![가-힣])|땄[가-힣]*", "생성한다, 만든다", r"브랜치|feature/|fix/|hotfix/|refactor/"),
+    (r"빨리 ?감기", "fast-forward", None),
+    (r"끌어 ?(?:오|와|온)[가-힣]*", "pull", _GIT_CONTEXT),
+    (r"밀어 ?(?:올리|올려|올린|올립)[가-힣]*", "push", _GIT_CONTEXT),
+    (r"꾸러미", "패키지", None),
+    (r"갈래", "브랜치, 분기", None),
+    (r"포장", "패키징", None),
+    (r"묶음", "번들", r"빌드|번들|esbuild|IIFE|설정 묶음|묶음 설정|묶음 형식"),
+    (r"끝말(?!잇기)", "접미사", None),
+    (r"자리 ?표시(?:자)?", "플레이스홀더", None),
+    (r"층(?=[을이은의과와에으도만,)]|\s|$)", "레이어", None),
+    (r"부품", "컴포넌트", r"UI|ui\.ts|화면|공용|버튼|카드|CSS|View|컴포넌트"),
+    (r"도우미", "헬퍼", r"함수|코드|파일|\.ts|\.py|\.js|DOM|클래스"),
+    (r"머리줄|파일 머리(?![가-힣])", "헤더", None),
+    (r"일찍 돌아가기|일찍 반환", "early return", None),
+    (r"재생기", "플레이어", None),
+    (r"껍데기", "래퍼", r"앱|웹뷰|웹 뷰|WebView"),
+    (r"막대", "바(프로그레스 바, 시크 바)", r"재생|진행|탐색|스크롤"),
+    (r"중계", "프록시", r"서버|경로|API|요청|쿠키"),
+]
+_NATIVE_TERMS = [
+    (re.compile(_WORD_START + "(?:" + p + ")"), name, re.compile(c) if c else None)
+    for p, name, c in NATIVE_TERMS
+]
+
+
+def native_term(doc: Doc) -> list[Finding]:
+    """개발에서 부르는 이름이 있는데 순우리말로 바꿔 쓴 표현을 찾는다"""
+    out = []
+    for i, l in doc.prose_lines():
+        # 따옴표 안은 인용한 원문이라 원래 모양 그대로 둔다
+        body = _QUOTED.sub("", l)
+        raw = doc.lines[i - 1]
+        for pattern, name, context in _NATIVE_TERMS:
+            if context and not context.search(raw):
+                continue
+            for m in pattern.finditer(body):
+                out.append(Finding(
+                    "native-term", "warning",
+                    f"「{m.group()}」 대신 개발에서 부르는 이름을 씁니다: {name}", i, m.group(),
+                    "사전에 있는 순우리말이라도 그 분야에서 쓰지 않으면 읽는 사람이 되묻고, 코드와 다른 문서에서 그 이름으로 찾을 수도 없습니다",
+                ))
+    return out
+
+
 # MARK: - markdownlint 와 겹치는 형태
 # 편집기의 markdownlint 확장이 기본 설정으로 띄우는 경고 가운데, 이 지침을 따르는 문서에서 자주 걸리는 것만 같은 기준으로 본다
 
@@ -581,6 +637,7 @@ CHECKS = {
     "soft-break": soft_break,
     "paragraph-cram": paragraph_cram,
     "mechanical-parallel": mechanical_parallel,
+    "native-term": native_term,
     "table-cell-long": table_cell,
     "trailing-period": trailing_period,
     "emphasis-heading": emphasis_heading,

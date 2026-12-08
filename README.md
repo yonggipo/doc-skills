@@ -101,6 +101,7 @@ python3 scripts/doccheck.py --list-rules
 | `table-cell-long` | 상한을 넘긴 표 칸 | warning |
 | `paragraph-cram` | 상한을 넘긴 문단 | warning |
 | `mechanical-parallel` | 한 문단 안의 열거 표시 둘 이상 | warning |
+| `native-term` | 개발 용어를 바꾼 순우리말 | warning |
 | `line-multi-sentence` | 한 줄 안의 문장 둘 이상 | warning |
 | `soft-break` | 줄 끝 공백 두 칸 없는 줄바꿈 | warning |
 | `line-long` | 상한을 넘긴 산문 한 줄 | warning |
@@ -117,6 +118,7 @@ python3 scripts/doccheck.py --list-rules
 - **`line-multi-sentence`**: `캐시를 껐다. 값이 오래됐다.` → 두 줄로 나눕니다
 - **`line-long`**: 결론, 이유, 예외가 한 줄에 든 80자 넘는 줄을 결론 줄과 하위 항목으로 나눕니다
 - **`mechanical-parallel`**: `첫째, 읽는다 둘째, 저장한다` → 목록 항목 두 개로 나눕니다
+- **`native-term`**: `브랜치를 딴다` → `브랜치를 생성한다`, `빨리 감기로 합친다` → `fast-forward 로 합친다`
 - **`trailing-period`**: `캐시를 껐다.` → `캐시를 껐다`
 - **`table-cell-long`**: 문장이 든 표 칸을 정의 목록(굵은 항목 + 설명)으로 바꿉니다
 - **`paragraph-cram`**: 다섯 줄이 넘는 문단을 주제가 바뀔 때 빈 줄을 넣어 나눕니다
@@ -142,6 +144,10 @@ python3 scripts/doccheck.py --list-rules
 
 `line-multi-sentence`는 마침표가 없는 문서에서도 「~니다」로 끝나는 문장을 검출합니다  
 「~한다」로 끝나는 문장은 「~한다 해도」처럼 종결형 뒤에 말이 이어지는 경우가 있어서, 마침표가 있을 때만 검출합니다
+
+`native-term`은 `scripts/doccheck.py`의 `NATIVE_TERMS` 사전에 있는 표현만 검출합니다  
+`따다`·`묶음`·`부품`처럼 일상에서도 쓰는 말은 같은 줄에 `브랜치`·`빌드`·`화면` 같은 문맥어가 있을 때만 검출합니다  
+사전에 표현을 추가할 때는 [찾을 표현, 권하는 이름, 문맥어]를 한 항목으로 넣고, 테스트에 검출 사례와 통과 사례를 하나씩 둡니다
 
 `heading-bare-numeral`은 제목 끝에 홀로 선 수사만 검출하므로, 「다섯 가지 원칙」처럼 수사 뒤에 단위 명사가 오면 통과합니다
 
@@ -188,7 +194,7 @@ python3 scripts/doccheck.py --list-rules
 | `prompts/write/` | 글을 쓸 때 지킬 지침 | 세션 시작 때 자동으로 |
 | `prompts/review/` | 다 쓴 뒤에 보는 기준 | 스킬을 부를 때 |
 | `skills/doc-check/SKILL.md` | 검사 절차와 보고 형식 | 스킬을 부를 때 |
-| `scripts/doccheck.py` | 검사 규칙 열세 개 | 훅과 스킬이 부를 때 |
+| `scripts/doccheck.py` | 검사 규칙 열네 개 | 훅과 스킬이 부를 때 |
 
 `write/`에는 문장을 쓰는 순간에 필요한 조항만 두어 세션마다 넣습니다  
 문서의 성격이나 중복처럼 다 쓴 뒤에 보는 기준은 `review/`에 두어 스킬을 부를 때만 읽습니다  
